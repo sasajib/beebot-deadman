@@ -2,7 +2,7 @@
 # bee's watchdog refreshes a secret gist every 5 min. If the gist is older than MAX_AGE_MIN,
 # bee is down, offline, or the watchdog itself died — this job fails, and GitHub's own
 # "failed workflow" notification (email / GitHub mobile push) tells the owner.
-# Nothing secret is stored here; no extra account is needed.
+# Nothing secret is stored here; no extra account is needed. Public repo = free Actions minutes.
 name: beebot-deadman
 on:
   schedule:
@@ -14,22 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
-      GIST_ID: 47ceb15ebfe383c3001dc4c3147fe211
+      # raw URL needs no token; the CDN caches it for up to 5 min, well inside MAX_AGE_MIN.
+      HEARTBEAT_URL: https://gist.githubusercontent.com/sasajib/47ceb15ebfe383c3001dc4c3147fe211/raw/beebot-heartbeat.json
       MAX_AGE_MIN: "20"
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Heartbeat from bee is fresh
         run: |
-          set -eu
+          set -u
+          content=""
           for i in 1 2 3; do
-            body=$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" \
-                   -H "Authorization: Bearer $GH_TOKEN" \
-                   "https://api.github.com/gists/$GIST_ID") && break || sleep 15
+            content=$(curl -fsS --max-time 20 "$HEARTBEAT_URL?nocache=$(date +%s)") && break
+            sleep 15
           done
-          content=$(printf '%s' "$body" | jq -r '.files["beebot-heartbeat.json"].content')
-          ts=$(printf '%s' "$content" | jq -r '.ts')
-          age=$(( ( $(date +%s) - ts ) / 60 ))
           echo "heartbeat: $content"
+          ts=$(printf '%s' "$content" | jq -r '.ts // empty' 2>/dev/null || true)
+          if [ -z "$ts" ]; then
+            echo "::error::Could not read the Bee Bot heartbeat gist (GitHub problem, not necessarily bee)."
+            exit 1
+          fi
+          age=$(( ( $(date +%s) - ts ) / 60 ))
           echo "age: ${age} min (limit ${MAX_AGE_MIN})"
           if [ "$age" -gt "$MAX_AGE_MIN" ]; then
             echo "::error::Bee Bot watchdog heartbeat is ${age} min old: bee is down/offline or the watchdog died."
