@@ -1,0 +1,37 @@
+# Off-bee dead-man for the Bee Bot watchdog.
+# bee's watchdog refreshes a secret gist every 5 min. If the gist is older than MAX_AGE_MIN,
+# bee is down, offline, or the watchdog itself died — this job fails, and GitHub's own
+# "failed workflow" notification (email / GitHub mobile push) tells the owner.
+# Nothing secret is stored here; no extra account is needed.
+name: beebot-deadman
+on:
+  schedule:
+    - cron: "23 * * * *"   # hourly (GitHub may delay scheduled runs by several minutes)
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GIST_ID: 47ceb15ebfe383c3001dc4c3147fe211
+      MAX_AGE_MIN: "20"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Heartbeat from bee is fresh
+        run: |
+          set -eu
+          for i in 1 2 3; do
+            body=$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" \
+                   -H "Authorization: Bearer $GH_TOKEN" \
+                   "https://api.github.com/gists/$GIST_ID") && break || sleep 15
+          done
+          content=$(printf '%s' "$body" | jq -r '.files["beebot-heartbeat.json"].content')
+          ts=$(printf '%s' "$content" | jq -r '.ts')
+          age=$(( ( $(date +%s) - ts ) / 60 ))
+          echo "heartbeat: $content"
+          echo "age: ${age} min (limit ${MAX_AGE_MIN})"
+          if [ "$age" -gt "$MAX_AGE_MIN" ]; then
+            echo "::error::Bee Bot watchdog heartbeat is ${age} min old: bee is down/offline or the watchdog died."
+            exit 1
+          fi
